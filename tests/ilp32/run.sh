@@ -37,6 +37,10 @@ for bits in 16 32; do
         as --32 --fatal-warnings "$obj.s" -o "$obj.o"
         extract_image "$obj"
         cmp "$d/ref.bin" "$obj.bin"
+        "$HAYA" -m"$bits" -mregparm=3 -march=i386 -ffreestanding -O"$opt" -c \
+            "$base/image.c" -o "$obj.direct.o"
+        extract_image "$obj.direct"
+        cmp "$d/ref.bin" "$obj.direct.bin"
         "$HAYA" -m"$bits" -mregparm=3 -march=i386 -ffreestanding -O"$opt" -S \
             "$base/va.c" -o "$obj.va.s"
         as --32 --fatal-warnings "$obj.va.s" -o "$obj.va.o"
@@ -86,18 +90,36 @@ for opt in -O0 -O2; do
     for reg in 0 3; do
         "$HAYA" -m32 -march=i686 -ffreestanding "$opt" -mregparm="$reg" \
             -S "$base/atomic.c" -o "$d/atomic.s"
+        grep -Fq 'lock xaddl' "$d/atomic.s"
         grep -Fq 'lock cmpxchgl' "$d/atomic.s"
         grep -Fq 'lock cmpxchg8b' "$d/atomic.s"
-        as --32 --fatal-warnings "$d/atomic.s" -o "$d/atomic.o"
+        "$HAYA" -m32 -march=i686 -ffreestanding "$opt" -mregparm="$reg" \
+            -c "$base/atomic.c" -o "$d/atomic.o"
+        readelf -h "$d/atomic.o" | grep -q 'Machine:.*Intel 80386'
         ld -m elf_i386 -z noexecstack "$d/start.o" "$d/atomic.o" -o "$d/atomic.elf"
         if [ -n "$runner" ]; then timeout 10 "$runner" "$d/atomic.elf"; fi
     done
 done
 "$HAYA" -m32 -march=i686 -ffreestanding -O2 -fpic -S "$base/atomic.c" -o "$d/atomic-pic.s"
-as --32 --fatal-warnings "$d/atomic-pic.s" -o "$d/atomic-pic.o"
+"$HAYA" -m32 -march=i686 -ffreestanding -O2 -fpic -c "$base/atomic.c" -o "$d/atomic-pic.o"
 ld -m elf_i386 -z text -z noexecstack -pie --no-dynamic-linker \
     "$d/start.o" "$d/atomic-pic.o" -o "$d/atomic-pic.elf"
 if [ -n "$runner" ]; then timeout 10 "$runner" "$d/atomic-pic.elf"; fi
+
+# ELF32 objects can be collected with ar and extracted by a 32-bit linker,
+# as with a small libgcc-style support archive.
+cat >"$d/archive-member.c" <<'EOF'
+int archive_answer(void) { return 40; }
+EOF
+cat >"$d/archive-main.c" <<'EOF'
+int archive_answer(void);
+int main(void) { return archive_answer() + 2 == 42 ? 0 : 1; }
+EOF
+"$HAYA" -m32 -march=i686 -ffreestanding -O2 -c "$d/archive-member.c" -o "$d/archive-member.o"
+"$HAYA" -m32 -march=i686 -ffreestanding -O2 -c "$d/archive-main.c" -o "$d/archive-main.o"
+ar rcs "$d/libi386test.a" "$d/archive-member.o"
+ld -m elf_i386 -z noexecstack "$d/start.o" "$d/archive-main.o" "$d/libi386test.a" -o "$d/archive.elf"
+if [ -n "$runner" ]; then timeout 10 "$runner" "$d/archive.elf"; fi
 
 reject() {
     src=$1
@@ -110,7 +132,6 @@ reject() {
     fi
     grep -Fq -- "$err" "$d/error" || { cat "$d/error" >&2; exit 1; }
 }
-reject 'int x;' 'supports only' -m16 -c
 reject 'int x;' 'supports only' -m32
 reject 'int x;' 'freestanding only' -m32 -fhosted -S
 reject 'int x;' 'require -m16 or -m32' -m64 -march=i386 -S

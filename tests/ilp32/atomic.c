@@ -41,6 +41,9 @@ int main(void) {
     ac = 200;
     REQUIRE((ac += 100) == (unsigned char)44);
     REQUIRE(ac == (unsigned char)44);
+    ac = 1;
+    REQUIRE((ac -= 2) == (unsigned char)255);
+    REQUIRE(ac == (unsigned char)255);
     as = -32000;
     REQUIRE((as += -1000) == (short)32536);
 

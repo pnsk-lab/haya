@@ -232,12 +232,31 @@ static void atomic_store_value(I386 *g, Type *ty, int addrslot, bool keep) {
         i_emit(g, "\tmovl %%ebx, %%eax\n\tmovl %%ecx, %%edx\n");
 }
 
-/* Evaluate a compound operation with the immutable RHS in the frame. The
-   non-atomic load at the head of each retry is only a hint; CMPXCHG is the
-   operation which publishes the result or supplies the next input. */
+/* Evaluate a compound operation with the immutable RHS in the frame. XADD
+   handles small add/subtract updates directly. Other operations use CMPXCHG
+   retries; the non-atomic load at the head of each retry is only a hint. */
 static void atomic_rmw(I386 *g, Type *ty, Type *calc, NodeKind op, bool post,
                        int addrslot, Node *rhs, bool discard) {
     int size = (int)ty->size;
+    if ((op == N_ADD || op == N_SUB) && ty->kind != TY_BOOL && size <= 4) {
+        /* XADD performs the whole byte/word/dword update in one locked
+           instruction. Only a compare/exchange loop can update a qword. */
+        i_expr(g, rhs);
+        if (op == N_SUB)
+            i_emit(g, "\tnegl %%eax\n");
+        if (!post && !discard)
+            i_emit(g, "\tmovl %%eax, %%ecx\n");
+        load_atomic_address(g, addrslot);
+        i_emit(g, "\tlock xadd%s %s, (%%edi)\n", suffix(size), acc(size));
+        if (discard)
+            return;
+        normalize_atomic(g, ty);
+        if (!post) {
+            i_emit(g, "\taddl %%ecx, %%eax\n");
+            normalize_atomic(g, ty);
+        }
+        return;
+    }
     int old = i_slot(g, size == 8 ? 8 : 4, 4);
     pin_live(g);
     const char *retry = i_new_label(g);

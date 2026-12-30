@@ -1,11 +1,13 @@
-/* The driver keeps each translation unit and its relocations in memory.
-   No assembler, system compiler, linker process, or temporary file is used. */
+/* The x86-64 driver keeps each translation unit and its relocations in
+   memory, without an assembler, system compiler, linker or temporary file.
+   The experimental i386 backend instead uses GNU as for ELF32 objects. */
 #include "parse.h"
 #include "elf.h"
 #include "parallel.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,7 +46,7 @@ static void help(void) {
          "  -dM                   Dump active macros after preprocessing\n"
          "  -fsyntax-only         Parse and type-check without generating code\n"
          "  -S, -c                Emit assembly or an ELF object per source\n"
-         "  -m16, -m32            Experimental freestanding i386 (-S, -E, syntax)\n"
+         "  -m16, -m32            Experimental freestanding i386 (-c, -S, -E, syntax)\n"
          "  -march=i386, -march=i686  Select the 32-bit x86 instruction baseline\n"
          "  -mregparm=N           Pass 0 to 3 i386 integer words in registers\n"
          "  -msoft-float          i386 integer-only target (no floating-point ABI)\n"
@@ -534,7 +536,7 @@ static void arguments(int argc, char **argv) {
     if (opt.asm_input && mode < PREPROCESS)
         fatal("-x assembler-with-cpp requires -E, -M or -MM");
     opt.syntax_only = mode == CHECK;
-    opt.assembly = mode == ASSEMBLY;
+    opt.assembly = mode == ASSEMBLY || (ilp32() && mode == OBJECT);
     if (ilp32() || opt.kernel) opt.pic = false;
     if (ilp32() && opt.tls_model)
         fatal("-ftls-model requires -m64");
@@ -545,8 +547,8 @@ static void arguments(int argc, char **argv) {
     if (ilp32()) {
         if (opt.stack8 && opt.x86_bits == 16)
             fatal("-mpreferred-stack-boundary=3 requires -m32 or -m64");
-        if (mode < ASSEMBLY)
-            fatal("-m%d supports only -S, -E, -fsyntax-only and dependency output", opt.x86_bits);
+        if (mode < OBJECT)
+            fatal("-m%d supports only -c, -S, -E, -fsyntax-only and dependency output", opt.x86_bits);
         if (opt.kernel)
             fatal("-mcmodel=kernel requires -m64");
         if (opt.indirect_branch == THUNK_EXTERN || opt.function_return == THUNK_EXTERN)
@@ -556,9 +558,9 @@ static void arguments(int argc, char **argv) {
         if (hosted)
             fatal("-m%d is freestanding only", opt.x86_bits);
         if (opt.assembly && (opt.debug || opt.unwind))
-            fatal("i386 assembly emission does not support -g or unwind tables");
+            fatal("i386 assembly/object emission does not support -g or unwind tables");
         if (opt.assembly && opt.x86_bits == 16 && pic)
-            fatal("-m16 assembly emission does not support PIC");
+            fatal("-m16 assembly/object emission does not support PIC");
         opt.i386_pic = pic;
         opt.freestanding = true;
         init_ilp32_types();
@@ -733,6 +735,69 @@ static void translate(const char *path, Result *r) {
     unit_arena(false);
 }
 
+static const char *find_assembler(void) {
+    const char *path = getenv("PATH");
+    if (!path)
+        path = "/usr/bin:/bin";
+    for (const char *p = path;;) {
+        const char *colon = strchr(p, ':');
+        size_t n = colon ? (size_t)(colon - p) : strlen(p);
+        const char *dir = n ? copystr(p, n) : ".";
+        const char *as = format("%s/as", dir);
+        if (!access(as, X_OK))
+            return as;
+        if (!colon)
+            return NULL;
+        p = colon + 1;
+    }
+}
+
+static bool assemble32(const char *as, const char *input, const char *output) {
+    char *const args[] = { "as", "--32", (char *)input, "-o", (char *)output, NULL };
+    pid_t pid = fork();
+    if (pid < 0)
+        fatal("cannot start GNU assembler: %s", strerror(errno));
+    if (!pid) {
+        execv(as, args);
+        _exit(127);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            fatal("cannot wait for GNU assembler: %s", strerror(errno));
+    }
+    return WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+/* The i386 backend emits GNU assembly. Keep that explicit assembler dependency
+   inside the driver so -c still produces the ELF32 object expected by ar/ld. */
+static void write_i386_obj(Object *obj, const char *path) {
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp)
+        tmp = "/tmp";
+    char *dir = format("%s/haya-i386-XXXXXX", tmp);
+    if (!mkdtemp(dir))
+        fatal("cannot create temporary directory in '%s': %s", tmp, strerror(errno));
+    const char *input = format("%s/input.s", dir);
+    const char *object = format("%s/output.o", dir);
+    write_asm(obj, input);
+    const char *as = find_assembler();
+    if (!as)
+        fatal("cannot find GNU assembler 'as' in PATH (required for i386 object output)");
+    bool ok = assemble32(as, input, object);
+    size_t size = 0;
+    unsigned char *data = ok ? read_file(object, &size) : NULL;
+    if (data)
+        write_file(path, data, size, false);
+    unlink(input);
+    unlink(object);
+    rmdir(dir);
+    if (!ok)
+        fatal("GNU assembler failed while creating '%s'", path);
+    if (!data)
+        fatal("GNU assembler did not create '%s'", object);
+}
+
 /* Keep only the information needed by the writer and linker. Publication
    uses the parent session or, after fork, the inherited shared mapping. */
 static Result *save_unit(const char *path, bool shared) {
@@ -805,6 +870,7 @@ static void compile(const char *path, Result *r) {
     if (mode == PREPROCESS) {
         write_file(dest, r->output.data, r->output.len, false);
     } else if (mode == ASSEMBLY) write_asm(obj, dest);
+    else if (mode == OBJECT && ilp32()) write_i386_obj(obj, dest);
     else if (mode == OBJECT) write_obj(obj, dest);
     else if (mode == LINK || mode == PARTIAL)
         push(&job.inputs, batch && r == &direct ? retain_object(obj) : obj);
