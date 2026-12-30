@@ -130,11 +130,12 @@ static Node *lock_free(Parser *p, Token *t, bool always) {
     size = cast(size, size_type());
     Node *prefix = always ? NULL : effect(NULL, ptr, t);
     Constant c;
+    bool lock_free = !ilp32() || opt.x86_arch >= 686;
     if (evaluate(size, &c) && !c.sym)
-        return comma(prefix, num(!ilp32() && lock_free_size(c.i), ty_bool, t), t);
+        return comma(prefix, num(lock_free && lock_free_size(c.i), ty_bool, t), t);
     if (always)
         error_tok(t, "lock-free size must be a constant");
-    if (ilp32()) /* the i386 baseline has no cmpxchg instruction */
+    if (!lock_free) /* the i386 baseline has no cmpxchg instruction */
         return comma(effect(prefix, size, t), num(0, ty_bool, t), t);
     Node *v = capture(p, size, &prefix, t);
     Node *ok = NULL;

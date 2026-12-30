@@ -156,6 +156,11 @@ void i_builtin(I386 *g, Node *n) {
     case BI_OVERFLOW: case BI_OVERFLOW_P:
         checked(g, n);
         break;
+    case BI_ATOMIC_LOAD: case BI_ATOMIC_STORE: case BI_ATOMIC_XCHG:
+    case BI_ATOMIC_CAS: case BI_ATOMIC_ADD: case BI_ATOMIC_SUB:
+    case BI_ATOMIC_AND: case BI_ATOMIC_OR: case BI_ATOMIC_XOR: case BI_FENCE:
+        i_atomic_builtin(g, n);
+        break;
     default:
         error_tok(n->tok, "builtin unsupported on i386");
     }

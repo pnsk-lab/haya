@@ -1,10 +1,14 @@
 #include "i386.h"
 
+static const char *suffix(int size);
+static const char *acc(int size);
+static const char *cxreg(int size);
+
 /* A direct operand must remain valid across arbitrary code generation.
    In particular, a pointer in a local variable is not a direct operand.
    An array in that same frame slot has a stable address. */
-const char *i_memory(Node *n, int extra) {
-    if (n->ty->is_atomic)
+static const char *memory(Node *n, int extra, bool atomic) {
+    if (n->ty->is_atomic && !atomic)
         return NULL;
     uint32_t off = extra;
     for (;;) {
@@ -32,7 +36,8 @@ const char *i_memory(Node *n, int extra) {
             return NULL;
         n = p->lhs;
     }
-    if (n->kind != N_VAR || n->var->is_vla || n->var->reg || n->ty->is_atomic)
+    if (n->kind != N_VAR || n->var->is_vla || n->var->reg ||
+        (n->ty->is_atomic && !atomic))
         return NULL;
     Var *v = n->var;
     if (!v->sym)
@@ -41,6 +46,10 @@ const char *i_memory(Node *n, int extra) {
         return NULL; /* needs the GOT base, so this is a dynamic operand */
     const char *name = i_symbol(v->sym);
     return off ? format("%s%+d", name, (int32_t)off) : name;
+}
+
+const char *i_memory(Node *n, int extra) {
+    return memory(n, extra, false);
 }
 
 static const char *offset(const char *mem, int extra) {
@@ -120,11 +129,275 @@ static const char *dynamic(I386 *g, Node *n) {
 }
 
 void i_addr(I386 *g, Node *n) {
-    const char *mem = i_memory(n, 0);
+    const char *mem = memory(n, 0, true);
     if (!mem)
         mem = dynamic(g, n);
     if (strcmp(mem, "(%eax)"))
         address(g, mem, "%eax");
+}
+
+/* i686 adds CMPXCHG and CMPXCHG8B to the baseline. Keep the object
+   address in a frame slot while evaluating operands: wide arithmetic may
+   use every callee-saved scratch register. */
+static void pin_live(I386 *g) {
+    if (g->used > g->live)
+        g->live = g->used;
+}
+
+static void require_atomics(Token *t) {
+    if (opt.x86_arch < 686)
+        error_tok(t, "atomic access requires -march=i686");
+}
+
+static void atomic_address(I386 *g, Node *n) {
+    const char *mem = memory(n, 0, true);
+    if (!mem)
+        mem = dynamic(g, n);
+    g->saves |= I_DI;
+    address(g, mem, "%edi");
+}
+
+static int save_atomic_address(I386 *g, Node *n) {
+    atomic_address(g, n);
+    int slot = i_slot(g, 4, 4);
+    pin_live(g);
+    i_emit(g, "\tmovl %%edi, %s\n", i_frame(slot));
+    return slot;
+}
+
+static void load_atomic_address(I386 *g, int slot) {
+    g->saves |= I_DI;
+    i_emit(g, "\tmovl %s, %%edi\n", i_frame(slot));
+}
+
+/* Copy an operand into backend-owned frame storage before a retry loop.
+   Represent it as an ordinary local so the expression emitter can reread
+   the stable value without repeating calls, volatile accesses or atomics. */
+static Node *atomic_temp(I386 *g, Node *rhs) {
+    if (rhs->kind == N_INT)
+        return rhs;
+    Type *ty = unqualified(rhs->ty);
+    int bytes = ty->size == 8 ? 8 : 4;
+    int slot = i_slot(g, bytes, 4);
+    pin_live(g);
+    i_expr(g, rhs);
+    i_store(g, ty, i_frame(slot));
+    Var *v = NEW(Var);
+    v->ty = ty;
+    v->align = 4;
+    v->offset = -slot;
+    v->tok = rhs->tok;
+    return ref_var(v, rhs->tok);
+}
+
+static void normalize_atomic(I386 *g, Type *ty) {
+    if (ty->size == 1)
+        i_emit(g, "\tmov%sl %%al, %%eax\n", ty->is_unsigned ? "zb" : "sb");
+    else if (ty->size == 2)
+        i_emit(g, "\tmov%sl %%ax, %%eax\n", ty->is_unsigned ? "zw" : "sw");
+}
+
+static void atomic_load_edi(I386 *g, Type *ty) {
+    if (ty->size == 8) {
+        g->saves |= I_BX;
+        i_emit(g, "\txorl %%eax, %%eax\n\txorl %%edx, %%edx\n"
+                  "\txorl %%ebx, %%ebx\n\txorl %%ecx, %%ecx\n"
+                  "\tlock cmpxchg8b (%%edi)\n");
+    } else {
+        i_load(g, ty, "(%edi)");
+    }
+}
+
+/* EDX:EAX contains the value being stored. XCHG is implicitly locked;
+   the 64-bit store is a compare/exchange retry loop. When KEEP is false,
+   the result is the overwritten object value instead. */
+static void atomic_store_value(I386 *g, Type *ty, int addrslot, bool keep) {
+    int size = (int)ty->size;
+    if (size <= 4) {
+        if (keep)
+            i_emit(g, "\tmovl %%eax, %%ecx\n");
+        load_atomic_address(g, addrslot);
+        i_emit(g, "\txchg%s %s, (%%edi)\n", suffix(size), acc(size));
+        if (keep)
+            i_emit(g, "\tmovl %%ecx, %%eax\n");
+        return;
+    }
+    g->saves |= I_BX;
+    const char *retry = i_new_label(g);
+    i_emit(g, "\tmovl %%eax, %%ebx\n\tmovl %%edx, %%ecx\n"
+              "\txorl %%eax, %%eax\n\txorl %%edx, %%edx\n");
+    load_atomic_address(g, addrslot);
+    i_emit(g, "%s:\n\tlock cmpxchg8b (%%edi)\n\tjne %s\n", retry, retry);
+    if (keep)
+        i_emit(g, "\tmovl %%ebx, %%eax\n\tmovl %%ecx, %%edx\n");
+}
+
+/* Evaluate a compound operation with the immutable RHS in the frame. The
+   non-atomic load at the head of each retry is only a hint; CMPXCHG is the
+   operation which publishes the result or supplies the next input. */
+static void atomic_rmw(I386 *g, Type *ty, Type *calc, NodeKind op, bool post,
+                       int addrslot, Node *rhs, bool discard) {
+    int size = (int)ty->size;
+    int old = i_slot(g, size == 8 ? 8 : 4, 4);
+    pin_live(g);
+    const char *retry = i_new_label(g);
+    i_emit(g, "%s:\n", retry);
+    load_atomic_address(g, addrslot);
+    atomic_load_edi(g, ty);
+    i_emit(g, "\tmovl %%eax, %s\n", i_frame(old));
+    if (size == 8)
+        i_emit(g, "\tmovl %%edx, %s\n", i_frame(old + 4));
+    i_cast(g, ty, calc);
+    i_binary(g, op, calc, rhs);
+    i_cast(g, calc, ty);
+    if (size == 8) {
+        g->saves |= I_BX;
+        i_emit(g, "\tmovl %%eax, %%ebx\n\tmovl %%edx, %%ecx\n"
+                  "\tmovl %s, %%eax\n\tmovl %s, %%edx\n",
+               i_frame(old), i_frame(old + 4));
+        load_atomic_address(g, addrslot);
+        i_emit(g, "\tlock cmpxchg8b (%%edi)\n");
+    } else {
+        i_emit(g, "\tmovl %%eax, %%ecx\n\tmovl %s, %%eax\n", i_frame(old));
+        load_atomic_address(g, addrslot);
+        i_emit(g, "\tlock cmpxchg%s %s, (%%edi)\n", suffix(size), cxreg(size));
+    }
+    i_emit(g, "\tjne %s\n", retry);
+    if (discard)
+        return;
+    if (!post) {
+        if (size == 8)
+            i_emit(g, "\tmovl %%ebx, %%eax\n\tmovl %%ecx, %%edx\n");
+        else
+            i_emit(g, "\tmovl %%ecx, %%eax\n");
+    }
+    normalize_atomic(g, ty);
+}
+
+static void atomic_assign(I386 *g, Node *n, bool discard) {
+    int live = g->live;
+    Type *ty = unqualified(n->lhs->ty);
+    int addrslot = save_atomic_address(g, n->lhs);
+    if (n->kind == N_UPDATE) {
+        Node *rhs = atomic_temp(g, n->rhs);
+        atomic_rmw(g, ty, n->calc, n->op, n->post, addrslot, rhs, discard);
+        g->live = live;
+        return;
+    }
+    if (n->kind == N_ZERO) {
+        i_emit(g, "\txorl %%eax, %%eax\n");
+        if (ty->size == 8)
+            i_emit(g, "\txorl %%edx, %%edx\n");
+    } else {
+        if (n->kind != N_ASSIGN)
+            error_tok(n->tok, "unsupported atomic assignment on i386");
+        i_expr(g, n->rhs);
+    }
+    atomic_store_value(g, ty, addrslot, !discard);
+    g->live = live;
+}
+
+static void atomic_cas(I386 *g, Node *n, Type *ty, int addrslot) {
+    Node *expected = n->lhs->next;
+    Node *wanted = atomic_temp(g, expected->next);
+    int expslot = i_slot(g, 4, 4);
+    pin_live(g);
+    i_expr(g, expected);
+    i_emit(g, "\tmovl %%eax, %s\n", i_frame(expslot));
+
+    int size = (int)ty->size;
+    g->saves |= I_SI;
+    load_atomic_address(g, addrslot);
+    i_emit(g, "\tmovl %s, %%esi\n", i_frame(expslot));
+    i_expr(g, wanted);
+    if (size == 8) {
+        g->saves |= I_BX;
+        i_emit(g, "\tmovl %%eax, %%ebx\n\tmovl %%edx, %%ecx\n"
+                  "\tmovl (%%esi), %%eax\n\tmovl 4(%%esi), %%edx\n"
+                  "\tlock cmpxchg8b (%%edi)\n");
+    } else {
+        i_emit(g, "\tmovl %%eax, %%ecx\n");
+        if (size == 1)
+            i_emit(g, "\tmovzbl (%%esi), %%eax\n");
+        else if (size == 2)
+            i_emit(g, "\tmovzwl (%%esi), %%eax\n");
+        else
+            i_emit(g, "\tmovl (%%esi), %%eax\n");
+        i_emit(g, "\tlock cmpxchg%s %s, (%%edi)\n", suffix(size), cxreg(size));
+    }
+    const char *matched = i_new_label(g);
+    i_emit(g, "\tje %s\n", matched);
+    if (size == 1)
+        i_emit(g, "\tmovb %%al, (%%esi)\n");
+    else if (size == 2)
+        i_emit(g, "\tmovw %%ax, (%%esi)\n");
+    else {
+        i_emit(g, "\tmovl %%eax, (%%esi)\n");
+        if (size == 8)
+            i_emit(g, "\tmovl %%edx, 4(%%esi)\n");
+    }
+    i_emit(g, "%s:\n\tsete %%al\n\tmovzbl %%al, %%eax\n", matched);
+}
+
+void i_atomic_builtin(I386 *g, Node *n) {
+    require_atomics(n->tok);
+    int live = g->live;
+    if (n->builtin == BI_FENCE) {
+        /* MFENCE postdates the Pentium Pro; a locked stack access is the
+           i686 sequentially consistent fence. */
+        i_emit(g, "\tlock orl $0, (%%esp)\n");
+        g->live = live;
+        return;
+    }
+    Node *ptr = n->lhs;
+    Type *ty = unqualified(ptr->ty->base);
+    if (!integer(ty) && ty->kind != TY_PTR)
+        error_tok(ptr->tok, "atomic operation requires an integer or pointer object");
+    if (ty->size != 1 && ty->size != 2 && ty->size != 4 && ty->size != 8)
+        error_tok(ptr->tok, "unsupported atomic object size");
+    int addrslot = i_slot(g, 4, 4);
+    pin_live(g);
+    Node *pointee = ptr;
+    while (pointee->kind == N_CAST && pointee->ty->kind == TY_PTR)
+        pointee = pointee->lhs;
+    if (pointee->kind == N_ADDR) {
+        atomic_address(g, pointee->lhs);
+        i_emit(g, "\tmovl %%edi, %s\n", i_frame(addrslot));
+    } else {
+        i_expr(g, ptr);
+        i_emit(g, "\tmovl %%eax, %s\n", i_frame(addrslot));
+    }
+    Node *value = ptr->next;
+    switch (n->builtin) {
+    case BI_ATOMIC_LOAD:
+        load_atomic_address(g, addrslot);
+        atomic_load_edi(g, ty);
+        break;
+    case BI_ATOMIC_STORE:
+        i_expr(g, value);
+        atomic_store_value(g, ty, addrslot, false);
+        break;
+    case BI_ATOMIC_XCHG:
+        i_expr(g, value);
+        atomic_store_value(g, ty, addrslot, false);
+        normalize_atomic(g, ty);
+        break;
+    case BI_ATOMIC_CAS:
+        atomic_cas(g, n, ty, addrslot);
+        break;
+    case BI_ATOMIC_ADD: case BI_ATOMIC_SUB: case BI_ATOMIC_AND:
+    case BI_ATOMIC_OR: case BI_ATOMIC_XOR: {
+        static const NodeKind ops[] = {N_ADD, N_SUB, N_BITAND, N_BITOR, N_BITXOR};
+        Node *rhs = atomic_temp(g, value);
+        Type *calc = ty->size < 4 ? ty_int : ty;
+        atomic_rmw(g, ty, calc, ops[n->builtin - BI_ATOMIC_ADD], true,
+                   addrslot, rhs, false);
+        break;
+    }
+    default:
+        error_tok(n->tok, "unknown atomic operation");
+    }
+    g->live = live;
 }
 
 static const char *suffix(int size) {
@@ -133,6 +406,10 @@ static const char *suffix(int size) {
 
 static const char *acc(int size) {
     return size == 1 ? "%al" : size == 2 ? "%ax" : "%eax";
+}
+
+static const char *cxreg(int size) {
+    return size == 1 ? "%cl" : size == 2 ? "%cx" : "%ecx";
 }
 
 void i_load(I386 *g, Type *ty, const char *mem) {
@@ -290,8 +567,12 @@ static Field *bits(Node *n) {
 }
 
 void i_read(I386 *g, Node *n) {
-    if (n->ty->is_atomic)
-        error_tok(n->tok, "atomic access is unsupported on i386");
+    if (n->ty->is_atomic) {
+        require_atomics(n->tok);
+        atomic_address(g, n);
+        atomic_load_edi(g, unqualified(n->ty));
+        return;
+    }
     if (n->kind == N_VAR && n->var->reg) {
         int reg = n->var->reg;
         if (reg != 4 && reg != 5)
@@ -438,8 +719,11 @@ const char *i_pointer_slot(Node *n, int *disp) {
 static void assign(I386 *g, Node *n, bool discard) {
     Node *lhs = n->lhs;
     Type *ty = lhs->ty;
-    if (ty->is_atomic)
-        error_tok(n->tok, "atomic access is unsupported on i386");
+    if (ty->is_atomic) {
+        require_atomics(n->tok);
+        atomic_assign(g, n, discard);
+        return;
+    }
     if (lhs->kind == N_VAR && lhs->var->reg)
         error_tok(lhs->tok, "cannot assign to a global register on i386");
     if (n->kind == N_ZERO) {

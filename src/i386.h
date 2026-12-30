@@ -59,5 +59,6 @@ void i_return(I386 *g, Node *value); /* set return registers only */
 void i_va(I386 *g, Node *n);
 void i_asm(I386 *g, Node *n);
 void i_builtin(I386 *g, Node *n);
+void i_atomic_builtin(I386 *g, Node *n);
 
 #endif

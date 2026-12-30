@@ -1629,7 +1629,7 @@ static void predefined(PP *p) {
         /* .code16gcc uses the same data model and predefines as i386. */
         {"__ILP32__", "1"}, {"_ILP32", "1"}, {"__i386__", "1"}, {"__i386", "1"},
         {"__GCC_ASM_FLAG_OUTPUTS__", "1"},
-        {"__STDC_NO_COMPLEX__", "1"}, {"__STDC_NO_ATOMICS__", "1"},
+        {"__STDC_NO_COMPLEX__", "1"},
         {"__SIZEOF_LONG__", "4"}, {"__SIZEOF_LONG_DOUBLE__", "12"},
         {"__SIZEOF_POINTER__", "4"}, {"__SIZEOF_SIZE_T__", "4"}, {"__SIZEOF_PTRDIFF_T__", "4"},
         {"__LONG_WIDTH__", "32"}, {"__SIZE_WIDTH__", "32"},
@@ -1657,12 +1657,20 @@ static void predefined(PP *p) {
         {"__has_c_attribute", HAS_FEATURE}, {"_Pragma", PRAGMA}
     };
     map_reserve(&p->macros, COUNT(constants) + COUNT(special) +
-                (ilp32() ? COUNT(ia32) : COUNT(lp64)));
+                (ilp32() ? COUNT(ia32) + 4 : COUNT(lp64)));
     for (size_t i = 0; i < COUNT(constants); i++)
         constant(p, constants[i].name, constants[i].value);
     if (ilp32()) {
         for (size_t i = 0; i < COUNT(ia32); i++)
             constant(p, ia32[i].name, ia32[i].value);
+        if (opt.x86_arch >= 686) {
+            constant(p, "__i686__", "1");
+            constant(p, "__i686", "1");
+            constant(p, "__pentiumpro__", "1");
+            constant(p, "__pentiumpro", "1");
+        } else {
+            constant(p, "__STDC_NO_ATOMICS__", "1");
+        }
     } else {
         for (size_t i = 0; i < COUNT(lp64); i++)
             constant(p, lp64[i].name, lp64[i].value);

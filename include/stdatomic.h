@@ -4,9 +4,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Haya uses naturally aligned, lock-free integer/pointer atomics on x86-64.
-   Operations currently use sequential consistency for all memory orders. */
-#ifdef __ILP32__
+/* Haya uses naturally aligned, lock-free integer/pointer atomics on x86-64
+   and i686. Operations currently use sequential consistency for all memory
+   orders. The plain i386 baseline has no compare-and-exchange instruction. */
+#if defined(__ILP32__) && !defined(__i686__)
 #define __HAYA_LOCK_FREE 1
 #else
 #define __HAYA_LOCK_FREE 2

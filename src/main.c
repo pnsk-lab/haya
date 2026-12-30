@@ -45,6 +45,7 @@ static void help(void) {
          "  -fsyntax-only         Parse and type-check without generating code\n"
          "  -S, -c                Emit assembly or an ELF object per source\n"
          "  -m16, -m32            Experimental freestanding i386 (-S, -E, syntax)\n"
+         "  -march=i386, -march=i686  Select the 32-bit x86 instruction baseline\n"
          "  -mregparm=N           Pass 0 to 3 i386 integer words in registers\n"
          "  -msoft-float          i386 integer-only target (no floating-point ABI)\n"
          "  -fpic, -fPIC          Position-independent code, including ELF32 -m32\n"
@@ -309,6 +310,7 @@ static void stop_after(Mode stage) {
 static void arguments(int argc, char **argv) {
     opt.std = "gnu17";
     opt.x86_bits = 64;
+    opt.x86_arch = 386;
     opt.optimize = true;
     bool end = false, force_c = false, stdin_used = false;
     bool i386_option = false, hosted = false, pic = false;
@@ -404,7 +406,13 @@ static void arguments(int argc, char **argv) {
         else if (eq(a, "-m16")) opt.x86_bits = 16;
         else if (eq(a, "-m32")) opt.x86_bits = 32;
         else if (eq(a, "-m64")) opt.x86_bits = 64;
-        else if (eq(a, "-march=i386")) i386_option = true;
+        else if (eq(a, "-march=i386")) {
+            i386_option = true;
+            opt.x86_arch = 386;
+        } else if (eq(a, "-march=i686")) {
+            i386_option = true;
+            opt.x86_arch = 686;
+        }
         else if (eq(a, "-msoft-float")) {
             i386_option = true;
             opt.no_simd = true;

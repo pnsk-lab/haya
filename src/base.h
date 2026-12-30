@@ -123,6 +123,7 @@ typedef struct {
     Vec deps;        /* OUTPUT char * filenames used */
     const char *std; /* c11, c17, gnu11, ... */
     int x86_bits;       /* target instruction mode: 64, 32, or .code16gcc */
+    int x86_arch;       /* i386 family baseline: 386 or 686 */
     int regparm;        /* default i386 register argument count */
     int i386_align;     /* minimum function alignment, if requested */
     bool i386_pic;      /* resolve global addresses through the ELF32 GOT */

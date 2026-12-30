@@ -93,7 +93,7 @@ make CC=false linux-smoke LINUX_SRC=/path/to/linux-6.18 JOBS=4 LINUX_CONFIG=defc
 | 調査 | `-g` で関数名・ソース行を DWARF 4 で出力。`-g0` で無効化。`-s` で実行ファイルのデバッグ情報と通常のシンボル表を除去 |
 | 診断 | `-Werror` で警告をエラーに昇格、`-w` で抑制。`-Wno-pointer-sign`、`-Wframe-larger-than=2048` など |
 | x86 拡張 | `-S -fasynchronous-unwind-tables`、`-foptimize-sibling-calls`、`-mcmodel=kernel`、`-mno-red-zone`、`-mno-sse` |
-| i386 出力 | `-m32 -ffreestanding -S`、`-m16 -ffreestanding -S`、`-mregparm=0`〜`3` |
+| i386 出力 | `-m32 -ffreestanding -S`、`-m16 -ffreestanding -S`、`-march=i386`／`-march=i686`、`-mregparm=0`〜`3` |
 | Make 連携 | `-M`、`-MM`、`-MD`、`-MMD`、`-MF`、`-MP`、`-MT`、`-MQ`。組み込みヘッダーはファイル依存関係から除外 |
 | リンク | `-L dir`、`-lfoo`、`-pthread`、`-rdynamic`、`-Wl,-rpath,dir`、`-Wl,--whole-archive`、`-Wl,--no-whole-archive` |
 | 位置独立コード | `-fPIE` と `-pie` で動的 PIE、`-fPIC` で共有ライブラリ用のオブジェクト。TLS には `-ftls-model=local-exec` と `initial-exec` を指定可能 |
@@ -167,14 +167,12 @@ make package
 
 - 本体は Linux x86-64 で動作します。標準の出力はリトルエンディアン、LP64、System V AMD64 ABI です。内蔵リンカーは既定で ELF64 の固定アドレス実行ファイル `ET_EXEC`、`-pie` の指定で動的 PIE `ET_DYN` を作ります。静的 PIE は未対応です。
 - x86-64 の関数に `ms_abi` と `sysv_abi` を指定できます。出力形式は ELF です。Windows 用の PE ファイルは生成しません。
-- 実験的な i386 バックエンドは ILP32 の整数・ポインタ中心のフリースタンディング環境向けです。`-m32` は PIC も扱います。`-m16` は `.code16gcc` の実モード用です。いずれもアセンブリ出力までで、オブジェクト化には `as --32` 等を使います。i386 の浮動小数点 ABI とデバッグ・CFI 生成には対応していません。
+- 実験的な i386 バックエンドは ILP32 の整数・ポインタ中心のフリースタンディング環境向けです。`-m32` は PIC も扱います。`-m16` は `.code16gcc` の実モード用です。既定の命令基準は i386 で、`-march=i686` を選ぶと CMPXCHG/CMPXCHG8B によるロックフリーなアトミック操作を使えます。いずれもアセンブリ出力までで、オブジェクト化には `as --32` 等を使います。i386 の浮動小数点 ABI とデバッグ・CFI 生成には対応していません。
 - C11・C17 を中心に、構造体・共用体・ビットフィールド、可変長配列、可変引数、指示初期化、複合リテラル、`_Generic`、`_Complex`、`_Thread_local`、整数・ポインタのアトミック操作などを実装しています。規格完全準拠の認証は受けていません。`-std` は標準マクロや拡張の扱いを切り替えます。
 - GNU 拡張では `typeof`、`__auto_type`、文式、計算型 goto、範囲指定、`cleanup`・`section`・`alias` などの属性を扱います。x86-64 では `__int128` の算術・引数・戻り値・可変引数を実装しています。128ビットのビットフィールドや switch、C23 の `_BitInt` は対象外です。
 - x86-64 の GNU インラインアセンブリは整数演算、メモリ参照、一部の SSE/SSE2、`asm goto` を直接機械語にできます。ファイルスコープの小さな関数・データ定義も処理します。制約や修飾子には制限があり、AH〜BH、任意のインラインラベル、複雑なアセンブラ指令などには `-S` と外部アセンブラが必要です。
-- アトミック操作は自然整列した1・2・4・8バイトの整数とポインタを対象に、すべて逐次一貫性で実行します。TLS は既定で local-exec、`-fPIC` では initial-exec です。後者はプロセス起動時にロードされる共有ライブラリの TLS を扱えます。汎用の動的 TLS モデルは未対応です。
+- アトミック操作は x86-64 および `-march=i686` で、自然整列した1・2・4・8バイトの整数とポインタを対象に、すべて逐次一貫性で実行します。TLS は既定で local-exec、`-fPIC` では initial-exec です。後者はプロセス起動時にロードされる共有ライブラリの TLS を扱えます。汎用の動的 TLS モデルは未対応です。
 - `-static` の C ランタイムは単一スレッド用です。バッファ付き入出力、メモリ管理、文字列、UTF-8 変換、時刻、シグナル、非局所ジャンプ、Linux システムコールなどを実装しています。文字分類は主に ASCII、地域設定は C ロケール、時刻は UTC です。内蔵ヘッダーの宣言にはホストの libc でのみ利用できる API もあります。
 - 浮動小数点では、複素除算のゼロの符号、`long double` の最大値に近い積の相殺、巨大な位相を持つ複素累乗などで他の処理系と差が生じることがあります。数学関数の全入力での正しい丸めや、浮動小数点例外環境の完全な再現は保証していません。
 
 内部の処理経路、メモリの扱い、生成したコードを追う方法は [実装ガイド](docs/architecture.md) にまとめています。
-#   h a y a  
- 

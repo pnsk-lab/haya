@@ -80,6 +80,25 @@ for opt in -O0 -O2; do
     done
 done
 
+# i686 supplies CMPXCHG and CMPXCHG8B, making every naturally aligned
+# 1/2/4/8-byte integer or pointer atomic lock-free.
+for opt in -O0 -O2; do
+    for reg in 0 3; do
+        "$HAYA" -m32 -march=i686 -ffreestanding "$opt" -mregparm="$reg" \
+            -S "$base/atomic.c" -o "$d/atomic.s"
+        grep -Fq 'lock cmpxchgl' "$d/atomic.s"
+        grep -Fq 'lock cmpxchg8b' "$d/atomic.s"
+        as --32 --fatal-warnings "$d/atomic.s" -o "$d/atomic.o"
+        ld -m elf_i386 -z noexecstack "$d/start.o" "$d/atomic.o" -o "$d/atomic.elf"
+        if [ -n "$runner" ]; then timeout 10 "$runner" "$d/atomic.elf"; fi
+    done
+done
+"$HAYA" -m32 -march=i686 -ffreestanding -O2 -fpic -S "$base/atomic.c" -o "$d/atomic-pic.s"
+as --32 --fatal-warnings "$d/atomic-pic.s" -o "$d/atomic-pic.o"
+ld -m elf_i386 -z text -z noexecstack -pie --no-dynamic-linker \
+    "$d/start.o" "$d/atomic-pic.o" -o "$d/atomic-pic.elf"
+if [ -n "$runner" ]; then timeout 10 "$runner" "$d/atomic-pic.elf"; fi
+
 reject() {
     src=$1
     err=$2
@@ -109,4 +128,5 @@ reject '__int128_t x;' 'expected a type specifier' -m16 -fsyntax-only
 reject 'int f(const __builtin_va_list p) { return __builtin_va_arg(p, int); }' 'cannot modify a const va_list' -m32 -fsyntax-only
 reject 'typedef int __attribute__((mode(TI))) wide;' 'unsupported mode' -m16 -fsyntax-only
 reject 'char a[0x80000000U];' 'array size exceeds' -m16 -fsyntax-only
-echo 'i386 headers, literal ranks, ABI, PIC, relocation and target option checks passed'
+reject '_Atomic int x; int f(void) { return ++x; }' 'requires -march=i686' -m32 -march=i386 -S
+echo 'i386 headers, literal ranks, ABI, PIC, atomics, relocation and target option checks passed'
