@@ -1,0 +1,54 @@
+#!/bin/bash
+# Linux x86-64 HOSTCC. Haya emits objects and links host executables.
+# Kbuild separately invokes binutils for archives and partial links.
+set -euo pipefail
+base=${BASH_SOURCE[0]%/*}
+[[ $base != "${BASH_SOURCE[0]}" ]] || base=.
+haya=${HAYA:-$base/../haya}
+if [[ -n ${HAYA_HOST_LOG:-} ]]; then
+    printf -v invocation '%q ' "$@"
+    printf '%s\n' "$invocation" >> "$HAYA_HOST_LOG"
+fi
+case ${1:-} in
+    --version|-dumpmachine|-dumpversion) exec "$haya" "$1" ;;
+esac
+
+source "$base/haya-linux.sh"
+stdinc=yes
+for opt in "$@"; do
+    case $opt in
+        -Wp,-MMD,?*) flags+=(-MMD -MF "${opt#-Wp,-MMD,}") ;;
+        -Wp,-MD,?*) flags+=(-MD -MF "${opt#-Wp,-MD,}") ;;
+        -Wp,-MT,?*) flags+=(-MT "${opt#-Wp,-MT,}") ;;
+        -ggdb3) flags+=(-g) ;;
+        -nostdinc) stdinc=no; flags+=("$opt") ;;
+        -Wbad-function-cast|-Wdeclaration-after-statement|-Wformat-security|-Wformat-y2k|\
+        -Winit-self|-Wmissing-declarations|-Wmissing-prototypes|-Wnested-externs|\
+        -Wno-system-headers|-Wold-style-definition|-Wpacked|-Wredundant-decls|\
+        -Wstrict-prototypes|-Wswitch-default|-Wswitch-enum|-Wundef|-Wwrite-strings|\
+        -Wformat|-Wno-type-limits|-Wstrict-aliasing=3|-Wshadow|-Wno-switch-default|\
+        -Wno-switch-enum|-Wno-packed|-Wno-nested-externs)
+            # GCC diagnostic groups requested by Kbuild, objtool and libsubcmd.
+            # Keep -Werror and forward unknown options to Haya for diagnosis.
+            ;;
+        *) flags+=("$opt") ;;
+    esac
+done
+
+if [[ $stdinc == yes ]]; then
+    # Prefer bundled C headers. Only fall through to host development headers
+    # for missing interfaces such as elf.h, libelf and OpenSSL.
+    flags+=(-isystem "${HAYA_HOME:-@haya}/include")
+    IFS=: read -ra dirs <<< "${C_INCLUDE_PATH:-}"
+    for dir in "${dirs[@]}"; do
+        [[ -z $dir ]] || flags+=(-isystem "$dir")
+    done
+    flags+=(-isystem /usr/include/x86_64-linux-gnu -isystem /usr/include)
+    # Define UINT_MAX before tools/include/linux/kernel.h adds its fallback.
+    flags+=(-include limits.h)
+fi
+IFS=: read -ra dirs <<< "${LIBRARY_PATH:-}"
+for dir in "${dirs[@]}"; do
+    [[ -z $dir ]] || flags+=(-L "$dir")
+done
+exec "$haya" "${flags[@]}"

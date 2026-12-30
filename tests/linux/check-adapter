@@ -1,0 +1,118 @@
+#!/bin/bash
+# Exercise Haya's Linux driver in a private directory without kernel sources.
+set -euo pipefail
+base=$(cd -- "$(dirname -- "$0")" && pwd)
+driver=${HAYA_KBUILD:-$base/../../tools/haya-kbuild}
+out=$(mktemp -d "${TMPDIR:-/tmp}/haya-kbuild-check.XXXXXX")
+trap 'rm -rf -- "$out"' EXIT
+"$driver" --version | grep -q 'Haya'
+cat >"$out/probe.h" <<'C'
+#define PROBE_NUMBER 47
+C
+cat >"$out/probe.c" <<'C'
+#include "probe.h"
+#if !defined(__HAYA__) || !defined(__GNUC__) || !defined(__KERNEL__)
+#error Expected the Haya and GNU compatibility macros
+#endif
+#ifdef EXPECT_GNU
+#if __GNUC__ != EXPECT_GNU || __GNUC_MINOR__ != 1 || __GNUC_PATCHLEVEL__ != 0
+#error Unexpected GNU header dialect
+#endif
+#endif
+#ifdef __ASSEMBLER__
+#error Assembler mode active during C compilation
+#endif
+#ifdef EXPECT_ILP32
+#if !defined(__ILP32__) || !defined(__i386__) || defined(__x86_64__)
+#error Expected i386 C predefines
+#endif
+_Static_assert(sizeof(void *) == 4 && sizeof(long) == 4, "ILP32 data model");
+#else
+_Static_assert(sizeof(void *) == 8 && sizeof(long) == 8, "LP64 data model");
+#endif
+int probe(void) { return PROBE_NUMBER; }
+C
+dialect() {
+    KERNELVERSION=$1 HAYA_GNU_DIALECT=$2 "$driver" -D__KERNEL__ "-DEXPECT_GNU=$3" \
+        -E "$out/probe.c" -o /dev/null
+}
+dialect 6.12.0 '' 5
+dialect 6.18.0 '' 8
+dialect 6.12.0 8.1 8
+dialect 6.18.0 5.1 5
+if dialect 6.18.0 42.0 8 2>"$out/error"; then
+    echo "Unsupported GNU header dialect accepted" >&2
+    exit 1
+fi
+grep -q HAYA_GNU_DIALECT "$out/error"
+
+# With SIMD disabled, the variadic vector count is unnecessary only when
+# caller and callee opt in to the kernel convention.
+echo 'extern int target(int, ...); int probe(void) { return target(98); }' >"$out/var.c"
+for option in -mskip-rax-setup -mno-skip-rax-setup; do
+    "$driver" -D__KERNEL__ -march=x86-64 -mno-sse -mno-sse4a -mno-80387 \
+        -mno-fp-ret-in-387 -fno-builtin-wcslen "$option" -O2 -S "$out/var.c" -o "$out/$option.s"
+done
+grep -q 'xorl %eax, %eax' "$out/-mno-skip-rax-setup.s"
+if grep -q 'xorl %eax, %eax' "$out/-mskip-rax-setup.s"; then
+    echo "Unexpected variadic vector count with -mskip-rax-setup" >&2
+    exit 1
+fi
+echo 'long double ld(void) { return 1.0L; }' >"$out/x87.c"
+if "$driver" -mno-fp-ret-in-387 -S "$out/x87.c" -o /dev/null 2>"$out/error"; then
+    echo "Unexpected x87 return value" >&2
+    exit 1
+fi
+grep -q 'x87 return' "$out/error"
+cat >"$out/probe.S" <<'ASM'
+#include "probe.h"
+#ifndef __ASSEMBLER__
+#error Assembler preprocessing mode expected
+#endif
+#ifdef __ILP32__
+#if __SIZEOF_POINTER__ != 4 || !defined(__i386__) || defined(__x86_64__)
+#error Expected x86 real-mode assembly predefines
+#endif
+.code16
+#endif
+.text
+.globl probe_asm
+probe_asm:
+    mov $PROBE_NUMBER, %eax
+    ret
+ASM
+for kind in c S; do
+    name="$out/probe-$kind"
+    "$driver" -nostdinc -D__KERNEL__ -Wp,-MMD,"$name.d" -c "$out/probe.$kind" -o "$name.o"
+    grep -Fq -- "$name.o:" "$name.d"
+    grep -Fq -- "$out/probe.h" "$name.d"
+    readelf -h "$name.o" | grep -q ELF64
+    nm "$name.o" | grep -q ' T probe'
+done
+"$driver" -nostdinc -D__KERNEL__ -m16 -march=i386 -mregparm=3 -g -c "$out/probe.S" -o "$out/realmode.o"
+readelf -h "$out/realmode.o" | grep -q ELF32
+for bits in 16 32; do
+    "$driver" -nostdinc -D__KERNEL__ -DEXPECT_ILP32 "-m$bits" -march=i386 -mregparm=3 \
+        -c "$out/probe.c" -o "$out/c$bits.o"
+    readelf -h "$out/c$bits.o" | grep -q ELF32
+    nm "$out/c$bits.o" | grep -q ' T probe'
+done
+# Kbuild requests this diagnostic exception even when other warnings are fatal.
+echo 'const unsigned char *bytes(char *p) { return p; }' >"$out/bytes.c"
+"$driver" -D__KERNEL__ -Werror -Wno-pointer-sign -Wextra -c "$out/bytes.c" -o "$out/bytes.o"
+# Kbuild adds a candidate after its baseline and compiles an empty file.
+# A recognized compatibility hint must not make its own probe succeed.
+for option in -fhaya-invalid-option -Whaya-invalid-warning -Wa,--haya-invalid-as-option \
+              -fconserve-stack -Wundef -fhaya-unknown-optimization; do
+    if "$driver" -D__KERNEL__ -Werror -Wno-main "$option" -c -x c /dev/null -o /dev/null 2>"$out/error"; then
+        echo "an unsupported probe succeeded ($option)" >&2
+        exit 1
+    fi
+    test -s "$out/error"
+done
+# Baseline hints must not interfere with a genuinely supported candidate.
+"$driver" -D__KERNEL__ -Werror -Wno-main -fconserve-stack -mno-red-zone \
+    -c -x c /dev/null -o /dev/null
+"$driver" -D__KERNEL__ -Werror -Wno-main -foptimize-sibling-calls \
+    -c -x c /dev/null -o /dev/null
+echo "Haya Kbuild driver checks passed."

@@ -1,0 +1,65 @@
+#!/bin/bash
+# Create a dedicated Linux x86-64 build tree. Replaces OUT/.config.
+set -euo pipefail
+
+compat=()
+if [[ ${1:-} == --ia32 ]]; then
+    compat=(-e IA32_EMULATION)
+    shift
+fi
+if [[ $# != 2 || ! -x $1/scripts/config ]]; then
+    echo "Usage: $0 [--ia32] LINUX_SOURCE OUT" >&2
+    exit 2
+fi
+root=$(cd "$(dirname "$0")/../.." && pwd)
+src=$(realpath "$1")
+out=$(realpath -m "$2")
+if [[ $src == "$out" ]]; then
+    echo "Use a separate output directory for the Linux smoke test" >&2
+    exit 2
+fi
+cc=${CC:-$root/tools/haya-kbuild}
+if [[ $cc == */* ]]; then cc=$(realpath "$cc"); fi
+if [[ ${HAYA:-} == */* ]]; then
+    HAYA=$(realpath "$HAYA")
+    export HAYA
+fi
+
+make_args=(-C "$src" O="$out" ARCH=x86_64 CC="$cc")
+if [[ -n ${HOSTCC:-} ]]; then make_args+=(HOSTCC="$HOSTCC"); fi
+case ${LINUX_CONFIG:-tiny} in
+    defconfig)
+        # Use the supplied upstream configuration as-is.
+        make "${make_args[@]}" x86_64_defconfig
+        for key in SMP RANDOMIZE_BASE IA32_EMULATION MODULE_UNLOAD; do
+            grep -qx "CONFIG_$key=y" "$out/.config" || {
+                echo "Missing CONFIG_$key in x86_64_defconfig" >&2
+                exit 1
+            }
+        done
+        grep -qx 'CONFIG_EFIVAR_FS=m' "$out/.config" || {
+            echo "Expected efivarfs as a module in x86_64_defconfig" >&2
+            exit 1
+        }
+        exit 0 ;;
+    tiny) ;;
+    *) echo "Expected LINUX_CONFIG=tiny or defconfig" >&2; exit 2 ;;
+esac
+# PVH gives QEMU an ELF entry point in vmlinux. The initramfs is plain newc.
+make "${make_args[@]}" tinyconfig
+"$src/scripts/config" --file "$out/.config" \
+    -e HYPERVISOR_GUEST -e PVH -e PRINTK -e EARLY_PRINTK \
+    -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE -d VT \
+    -e BLK_DEV_INITRD -e BINFMT_ELF "${compat[@]}" \
+    -d RD_GZIP -d RD_BZIP2 -d RD_LZMA -d RD_XZ -d RD_LZO -d RD_LZ4 -d RD_ZSTD
+make "${make_args[@]}" olddefconfig
+if ((${#compat[@]})) && ! grep -qx 'CONFIG_COMPAT_32=y' "$out/.config"; then
+    echo 'Linux configuration did not enable CONFIG_COMPAT_32' >&2
+    exit 1
+fi
+for key in X86_64 PVH PRINTK EARLY_PRINTK SERIAL_8250_CONSOLE BINFMT_ELF BLK_DEV_INITRD; do
+    if ! grep -qx "CONFIG_$key=y" "$out/.config"; then
+        echo "Linux configuration did not enable CONFIG_$key" >&2
+        exit 1
+    fi
+done

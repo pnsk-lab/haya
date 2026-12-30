@@ -1,0 +1,140 @@
+#!/bin/bash
+# Experimental x86-64 Linux Kbuild adapter. All target C and preprocessing
+# uses Haya. GNU as assembles GNU .S and the compiler's -S listings.
+set -euo pipefail
+base=${BASH_SOURCE[0]%/*}
+[[ $base != "${BASH_SOURCE[0]}" ]] || base=.
+haya=${HAYA:-$base/../haya}
+case ${1:-} in
+    --version|-dumpmachine|-dumpversion) exec "$haya" "$1" ;;
+    -print-file-name=plugin) echo plugin; exit 0 ;;
+esac
+assembler=${HAYA_AS:-as}
+if [[ -n ${HAYA_KBUILD_LOG:-} ]]; then
+    printf -v invocation '%q ' "$@"
+    printf '%s\n' "$invocation" >> "$HAYA_KBUILD_LOG"
+fi
+source "$base/haya-linux.sh"
+asmflags=()
+realmode_warnings=()
+sources=()
+output=
+lang=
+bits=64
+debug=no
+comments=no
+stage=link
+depfile=
+compat=()
+alignment=
+probe=
+last_hint=
+kernel=no
+while (($#)); do
+    opt=$1; shift
+    if [[ $opt == -D ]]; then opt="-D$1"; shift; fi
+    case $opt in
+        -c|-S|-E|-x*|-o*|-|[!-]*) ;;
+        *) probe=$opt ;;
+    esac
+    case $opt in
+        -D__KERNEL__|-D__KERNEL__=*) kernel=yes; flags+=("$opt") ;;
+        -Wa,--version) exec "$assembler" --version ;;
+        -Wa,*) IFS=, read -ra opts <<< "${opt#-Wa,}"; asmflags+=("${opts[@]}") ;;
+        -Wp,-MMD,*) depfile=${opt#-Wp,-MMD,} ;;
+        -c|-S|-E) stage=$opt ;;
+        -o) output=$1; shift ;;
+        -o?*) output=${opt:2} ;;
+        -x) lang=$1; shift ;;
+        -x?*) lang=${opt:2} ;;
+        -I|-isystem|-include|-U|-MF|-MT|-MQ)
+            flags+=("$opt" "$1"); shift ;;
+        -m16|-m32|-m64) bits=${opt#-m} ;;
+        -g) debug=yes ;;
+        -g0) debug=no ;;
+        -C) comments=yes ;;
+        -Wstrict-prototypes|-Wno-address-of-packed-member) realmode_warnings+=("$opt") ;;
+        -fno-delete-null-pointer-checks|-fno-strict-overflow|-fno-stack-check|-mtune=generic|\
+        -fno-function-sections|-fno-data-sections)
+            # Already Haya's behavior for this ABI.
+            ;;
+        -falign-functions=16|-falign-functions=8|-falign-functions=4|-falign-functions=1)
+            # Haya's x86-64 backend aligns functions to at least 16 bytes.
+            alignment=$opt
+            ;;
+        -fconserve-stack|-fverbose-asm|\
+        -Wundef|-Werror=implicit-function-declaration|-Werror=implicit-int|-Werror=return-type|\
+        -Werror=strict-prototypes|-Wno-format-security|-Wno-trigraphs|-Wmissing-declarations|\
+        -Wmissing-prototypes|-Wno-main|-Wvla|\
+        -Wmissing-format-attribute|-Wold-style-definition|-Wmissing-include-dirs|\
+        -Werror=date-time|-Wunused|-Wno-override-init|-Wno-missing-field-initializers|\
+        -Wno-type-limits|-Wno-shift-negative-value|-Wno-maybe-uninitialized|-Wno-sign-compare|\
+        -Wno-unused-parameter|-Wno-unused-macros)
+            # Only the named GCC warning groups and optimization hints
+            # in the kernel baseline are optional. Preserve other probes.
+            compat+=("$opt")
+            last_hint=$opt
+            ;;
+        -|[!-]*) sources+=("$opt") ;;
+        *) flags+=("$opt") ;;
+    esac
+done
+if [[ $kernel != yes ]]; then
+    flags+=("${compat[@]}")
+else
+    flags+=(-ffreestanding)
+fi
+if [[ ${#sources[@]} != 1 ]]; then
+    echo 'haya-kbuild: expected one input file' >&2
+    exit 1
+fi
+source_file=${sources[0]}
+# Kbuild's cc-option appends the option being tested to the baseline,
+# then compiles /dev/null. Send that candidate to Haya even for a hint.
+if [[ $kernel == yes && $source_file == /dev/null && -n $probe && $probe == "$last_hint" ]]; then
+    flags+=("$probe")
+fi
+if [[ -z $lang ]]; then
+    case $source_file in
+        *.S) lang=assembler-with-cpp ;;
+        *.s) lang=assembler ;;
+        *) lang=c ;;
+    esac
+fi
+if [[ -n $depfile ]]; then
+    flags+=(-MMD -MF "$depfile" -MT "${output:--}")
+fi
+if [[ $bits != 64 ]]; then
+    # GNU as selects ELF32 for both .code16gcc and .code32. Haya
+    # selects its own ABI and preprocessor target via -m16 or -m32.
+    asmflags+=(--32)
+    if [[ -n $alignment ]]; then flags+=("$alignment"); fi
+fi
+if [[ $debug == yes ]]; then
+    if [[ $bits == 64 && $lang == c ]]; then flags+=(-g); else asmflags+=(--gdwarf-4); fi
+fi
+if [[ $bits == 64 || $kernel != yes || $source_file == /dev/null || $source_file == - ]]; then
+    flags+=("${realmode_warnings[@]}")
+fi
+flags+=("-m$bits")
+# Linker scripts don't require comments to survive preprocessing.
+if [[ $comments == yes && $source_file != *.lds.S ]]; then flags+=(-C); fi
+flags+=(-x "$lang")
+if [[ $stage == -c ]]; then
+    if [[ -z $output ]]; then
+        name=${source_file##*/}
+        output=${name%.*}.o
+    fi
+    case $lang in
+        assembler) exec "$assembler" "${asmflags[@]}" -o "$output" "$source_file" ;;
+        assembler-with-cpp) stage=-E ;;
+        c) stage=-S ;;
+        *) echo "haya-kbuild: unsupported language $lang" >&2; exit 1 ;;
+    esac
+    "$haya" "${flags[@]}" "$stage" -o - "$source_file" |
+        "$assembler" "${asmflags[@]}" -o "$output" -
+else
+    [[ -z $output ]] || flags+=(-o "$output")
+    [[ $stage == link ]] || flags+=("$stage")
+    exec "$haya" "${flags[@]}" "$source_file"
+fi

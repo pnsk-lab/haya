@@ -1,0 +1,2 @@
+PROBE_1 { global: probe; };
+PROBE_2 { global: probe; shared_state; original; elements; state_address; local: *; } PROBE_1;

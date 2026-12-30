@@ -1,0 +1,16 @@
+# This comment mentions 19
+# 99 is a comment too
+.text
+.macro increment n
+add $\n, %eax
+.endm
+.globl read_offset
+.type read_offset, @function
+read_offset:
+mov $19, %eax # load a constant
+increment 1
+add $19, %eax
+ret
+.size read_offset, .-read_offset
+.section .rodata
+.ascii "$OFFSET"
