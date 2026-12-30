@@ -86,7 +86,7 @@ make CC=false linux-smoke LINUX_SRC=/path/to/linux-6.18 JOBS=4 LINUX_CONFIG=defc
 
 | 目的 | 指定方法 |
 | --- | --- |
-| 標準モード | `-std=c99`、`-std=c11`、`-std=c17`、対応する `gnu` モード。既定は `gnu17` |
+| 標準モード | `-std=c99`、`-std=c11`、`-std=c17`、対応する `gnu` モード（`c9x`/`gnu9x` などのエイリアスを含む）。既定は `gnu17` |
 | 途中で止める | `-E` 前処理、`-dM` マクロ一覧、`-fsyntax-only` 構文・型検査、`-S` GNU AT&T 形式、`-c` オブジェクト、`-r` 部分リンク |
 | ヘッダー・マクロ | `-I dir`、`-isystem dir`、`-include file`、`-DNAME=value`、`-UNAME`、`-nostdinc` |
 | 最適化 | 既定で有効。`-O0` で無効化。`-O`、`-O1`、`-O2`、`-O3`、`-Os`、`-Og` は共通の最適化を有効化 |

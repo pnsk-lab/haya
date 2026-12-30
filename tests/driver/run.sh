@@ -25,6 +25,16 @@ reject() {
 for def in 'STDC_VERSION__ 201112L' 'STDC_HOSTED__ 0' 'PIC__ 2' 'REENTRANT 1'; do
     grep -Fq "$def" "$d/macros"
 done
+for mode in c9x gnu9x iso9899:1999 iso9899:199x; do
+    "$HAYA" -E -dM -std="$mode" - </dev/null >"$d/c99-macros"
+    grep -Fq 'STDC_VERSION__ 199901L' "$d/c99-macros"
+done
+grep -Fq 'STRICT_ANSI__ 1' "$d/c99-macros"
+"$HAYA" -E -dM -std=gnu9x - </dev/null >"$d/gnu9x-macros"
+if grep -Fq 'STRICT_ANSI__' "$d/gnu9x-macros"; then exit 1; fi
+for mode in c1x gnu1x; do
+    "$HAYA" -E -dM -std="$mode" - </dev/null | grep -Fq 'STDC_VERSION__ 201112L'
+done
 printf 'VALUE\n' | "$HAYA" -E -P -x c -D VALUE=3 -UVALUE -DVALUE=55 - | grep -xq '55'
 
 # GAS immediate prefixes and hash comments are specific to assembler input.

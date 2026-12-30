@@ -293,10 +293,21 @@ static void link_options(const char *list) {
 }
 
 static void standard(const char *s) {
-    static const char *modes[] = { "c99", "c11", "c17", "c18", "gnu99", "gnu11", "gnu17", "gnu18" };
+    static const struct {
+        const char *name;
+        const char *canonical;
+    } modes[] = {
+        { "c99", "c99" }, { "c9x", "c99" }, { "iso9899:1999", "c99" }, { "iso9899:199x", "c99" },
+        { "c11", "c11" }, { "c1x", "c11" }, { "iso9899:2011", "c11" },
+        { "c17", "c17" }, { "iso9899:2017", "c17" },
+        { "c18", "c18" }, { "iso9899:2018", "c18" },
+        { "gnu99", "gnu99" }, { "gnu9x", "gnu99" },
+        { "gnu11", "gnu11" }, { "gnu1x", "gnu11" },
+        { "gnu17", "gnu17" }, { "gnu18", "gnu18" },
+    };
     for (size_t i = 0; i < COUNT(modes); i++) {
-        if (eq(s, modes[i])) {
-            opt.std = s;
+        if (eq(s, modes[i].name)) {
+            opt.std = modes[i].canonical;
             return;
         }
     }
