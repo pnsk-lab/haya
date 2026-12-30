@@ -143,6 +143,10 @@ make install PREFIX="$HOME/.local"
 
 インストールするのは `bin/haya` だけです。`./haya --print-resource-dir` は内蔵リソースを使う場合に `@haya` と表示します。開発時は `HAYA_HOME` を設定して、その下の `include/` と `lib/` にあるファイルに切り替えられます。
 
+## CIとリリース
+
+GitHub Actions の `CI` は `main` への push と pull request で、セルフホスト再現性、i386/実モード出力、ELF32オブジェクトと `.a` 連携を検査します。`v*` または数字で始まるタグを push すると `Release` が `make package` を実行し、実行ファイル、ソースアーカイブ、実行ファイル同梱アーカイブと `SHA256SUMS` をGitHub Releaseへ登録します。
+
 ## 検証と計測
 
 ```sh

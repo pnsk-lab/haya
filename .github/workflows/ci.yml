@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils gcc gcc-multilib libc6-dev make python3 qemu-user
+
+      - name: Build and verify bootstrap
+        run: make -j2 bootstrap
+
+      - name: Check 32-bit object and archive output
+        run: HAYA=./haya sh tests/ilp32/run.sh
+
+      - name: Check real-mode output
+        run: HAYA=./haya sh tests/realmode/run.sh
+
+      - name: Smoke-test the packaged compiler path
+        run: |
+          ./haya -static examples/hello.c -o build/hello
+          build/hello

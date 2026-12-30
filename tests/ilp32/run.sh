@@ -106,6 +106,15 @@ ld -m elf_i386 -z text -z noexecstack -pie --no-dynamic-linker \
     "$d/start.o" "$d/atomic-pic.o" -o "$d/atomic-pic.elf"
 if [ -n "$runner" ]; then timeout 10 "$runner" "$d/atomic-pic.elf"; fi
 
+# Widening multiplication, division, remainder and shifts are inline.
+# In particular there must be no libgcc helper such as __divdi3 or __divti3.
+"$HAYA" -m32 -march=i686 -ffreestanding -O2 -c "$base/arith64.c" -o "$d/arith64.o"
+if [ -n "$(nm -u "$d/arith64.o")" ]; then
+    nm -u "$d/arith64.o" >&2
+    echo 'unexpected undefined runtime helper in i386 object' >&2
+    exit 1
+fi
+
 # ELF32 objects can be collected with ar and extracted by a 32-bit linker,
 # as with a small libgcc-style support archive.
 cat >"$d/archive-member.c" <<'EOF'

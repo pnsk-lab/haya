@@ -12,8 +12,8 @@ import tarfile
 
 def source_files():
     files = [Path(name) for name in (".gitignore", "Makefile", "README.md")]
-    suffixes = {".c", ".h", ".s", ".map", ".sh", ".py", ".md", ".json", ".ld", ".S", ".expected"}
-    for name in ("src", "include", "rt", "libm", "tools", "examples", "tests", "bench", "docs"):
+    suffixes = {".c", ".h", ".s", ".map", ".sh", ".py", ".md", ".json", ".ld", ".S", ".yml", ".yaml", ".expected"}
+    for name in ("src", "include", "rt", "libm", "tools", "examples", "tests", "bench", "docs", ".github"):
         for path in Path(name).rglob("*"):
             if path.is_file() and not path.is_symlink() and (
                 path.suffix in suffixes or path.name in {"haya-kbuild", "haya-host", "configure", "check-adapter"}
